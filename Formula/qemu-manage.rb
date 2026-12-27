@@ -1,8 +1,8 @@
 class QemuManage < Formula
   desc "Single-binary CLI for managing headless AArch64 QEMU VMs on Apple Silicon"
   homepage "https://github.com/bradsjm/qemu-manage"
-  url "https://github.com/bradsjm/qemu-manage/releases/download/v0.7.0/qemu-manage_0.7.0_darwin_arm64.tar.gz"
-  sha256 "04bb8cd823f8850828da253c316a7f3967711190b8d29d4208a2d10c27d98b86"
+  url "https://github.com/bradsjm/qemu-manage/releases/download/v0.7.2/qemu-manage_0.7.2_darwin_arm64.tar.gz"
+  sha256 "2d9b0a5f1e5ab27f1225566acf6a725b16890195d7a09774a171bfb6cb5a3447"
   license "Apache-2.0"
 
   depends_on arch: :arm64
