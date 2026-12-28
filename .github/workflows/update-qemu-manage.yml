@@ -1,0 +1,86 @@
+name: Update qemu-manage
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+concurrency: update-qemu-manage
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      patch: ${{ steps.bump.outputs.patch }}
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      FORMULA: bradsjm/tap/qemu-manage
+    steps:
+      - name: Check the latest stable release
+        id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=bradsjm/qemu-manage
+          tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${tag#v}
+          archive="qemu-manage_${version}_darwin_arm64.tar.gz"
+          url="https://github.com/$repo/releases/download/$tag/$archive"
+          brew tap bradsjm/tap
+          cd "$(brew --repo bradsjm/tap)"
+
+          # Release Please can publish the release before the build finishes.
+          result=$(gh api "repos/$repo/actions/workflows/release.yml/runs?branch=$tag&per_page=1" --jq '.workflow_runs[0].conclusion')
+          [[ $result == success ]] || exit 0
+          sha=$(gh release download "$tag" -R "$repo" -p checksums.txt -O - | awk -v file="$archive" '$2 == file {print $1}')
+          [[ $sha =~ ^[0-9a-f]{64}$ ]]
+          # A replaced archive at the same URL needs manual investigation.
+          if grep -Fq "url \"$url\"" Formula/qemu-manage.rb; then
+            grep -F "sha256 \"$sha\"" Formula/qemu-manage.rb
+            exit 0
+          fi
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$archive"
+          echo "$sha  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
+          brew bump-formula-pr --write-only --no-audit "$FORMULA" --url="$url" --sha256="$sha"
+          brew audit --strict --online "$FORMULA"
+          brew style "$FORMULA"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "patch=$(git diff -- Formula/qemu-manage.rb | base64 | tr -d '\n')" >> "$GITHUB_OUTPUT"
+
+      - name: Install and test on Apple Silicon
+        if: steps.bump.outputs.version
+        run: |
+          brew reinstall --build-from-source --verbose "$FORMULA"
+          brew test "$FORMULA"
+          qemu-manage --version
+
+  # Keep write access off the runner that executes the release binary.
+  propose:
+    needs: validate
+    if: needs.validate.outputs.version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Apply the tested formula change
+        env:
+          PATCH: ${{ needs.validate.outputs.patch }}
+        run: echo "$PATCH" | base64 --decode | git apply --include=Formula/qemu-manage.rb
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          branch: automation/qemu-manage
+          commit-message: qemu-manage ${{ needs.validate.outputs.version }}
+          title: qemu-manage ${{ needs.validate.outputs.version }}
+          body: https://github.com/bradsjm/qemu-manage/releases/tag/v${{ needs.validate.outputs.version }}
