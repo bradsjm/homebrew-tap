@@ -35,6 +35,7 @@ jobs:
           archive="qemu-manage_${version}_darwin_arm64.tar.gz"
           url="https://github.com/$repo/releases/download/$tag/$archive"
           brew tap bradsjm/tap
+          brew trust --formula "$FORMULA"
           cd "$(brew --repo bradsjm/tap)"
 
           # Release Please can publish the release before the build finishes.
