@@ -12,19 +12,18 @@ permissions:
 jobs:
   validate:
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.bump.outputs.version }}
       patch: ${{ steps.bump.outputs.patch }}
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      FORMULA: bradsjm/tap/qemu-manage
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check the latest stable release
         id: bump
         env:
           GH_TOKEN: ${{ github.token }}
-          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -34,10 +33,6 @@ jobs:
           version=${tag#v}
           archive="qemu-manage_${version}_darwin_arm64.tar.gz"
           url="https://github.com/$repo/releases/download/$tag/$archive"
-          brew tap bradsjm/tap
-          brew trust --formula "$FORMULA"
-          cd "$(brew --repo bradsjm/tap)"
-
           # Release Please can publish the release before the build finishes.
           result=$(gh api "repos/$repo/actions/workflows/release.yml/runs?branch=$tag&per_page=1" --jq '.workflow_runs[0].conclusion')
           [[ $result == success ]] || exit 0
@@ -50,20 +45,31 @@ jobs:
           fi
           curl -fsSL "$url" -o "$RUNNER_TEMP/$archive"
           echo "$sha  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
-          brew bump-formula-pr --write-only --no-audit "$FORMULA" --url="$url" --sha256="$sha"
-          brew audit --strict --online "$FORMULA"
-          brew style "$FORMULA"
+          # Reject unexpected archive entries without extracting or executing them.
+          tar -tvzf "$RUNNER_TEMP/$archive" | awk '
+            $6 == "qemu-manage" && $1 ~ /^-..x/ { found++ }
+            NF != 6 || $6 !~ /^(qemu-manage|LICENSE|README.md)$/ || $1 !~ /^-/ || seen[$6]++ { exit 1 }
+            END { if (found != 1) exit 1 }
+          '
+          tar -xOzf "$RUNNER_TEMP/$archive" qemu-manage > "$RUNNER_TEMP/qemu-manage"
+          file -b "$RUNNER_TEMP/qemu-manage" | grep -q '^Mach-O 64-bit arm64 executable'
+
+          # Change only the current stable archive and its checksum.
+          ruby - "$url" "$sha" <<'RUBY'
+          # Limit edits to the tap's tracked formula.
+          path = "Formula/qemu-manage.rb"
+          # Preserve the rest of the formula verbatim.
+          formula = File.read(path)
+          # Require matching versions in the tag and filename.
+          pair = %r{^  url "https://github\.com/bradsjm/qemu-manage/releases/download/v(\d+\.\d+\.\d+)/qemu-manage_\1_darwin_arm64\.tar\.gz"\n  sha256 "[a-f0-9]{64}"$}
+          abort "Expected one stable formula URL and checksum" unless formula.scan(pair).one?
+          File.write(path, formula.sub(pair) { %(  url "#{ARGV[0]}"\n  sha256 "#{ARGV[1]}") })
+          RUBY
+          ruby -c Formula/qemu-manage.rb
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "patch=$(git diff -- Formula/qemu-manage.rb | base64 | tr -d '\n')" >> "$GITHUB_OUTPUT"
 
-      - name: Install and test on Apple Silicon
-        if: steps.bump.outputs.version
-        run: |
-          brew reinstall --build-from-source --verbose "$FORMULA"
-          brew test "$FORMULA"
-          qemu-manage --version
-
-  # Keep write access off the runner that executes the release binary.
+  # Only the job that opens a pull request needs write access.
   propose:
     needs: validate
     if: needs.validate.outputs.version
@@ -75,7 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Apply the tested formula change
+      - name: Apply the verified formula change
         env:
           PATCH: ${{ needs.validate.outputs.patch }}
         run: echo "$PATCH" | base64 --decode | git apply --include=Formula/qemu-manage.rb

@@ -1,0 +1,40 @@
+name: Test qemu-manage
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: "Runner label for the macOS test job (macos-15 or an ephemeral self-hosted runner label)"
+        type: string
+        required: true
+        default: macos-15
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: inputs.runner_label == 'macos-15' || startsWith(inputs.runner_label, 'gr-')
+    runs-on: ${{ inputs.runner_label }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and test on Apple Silicon
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          FORMULA: bradsjm/tap/qemu-manage
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -sm)" == "Darwin arm64" ]]
+          # Test the selected revision, including an unmerged formula update.
+          brew tap bradsjm/tap
+          cp Formula/qemu-manage.rb "$(brew --repo bradsjm/tap)/Formula/qemu-manage.rb"
+          brew trust --formula "$FORMULA"
+          brew audit --strict --online "$FORMULA"
+          brew style "$FORMULA"
+          brew reinstall --build-from-source --verbose "$FORMULA"
+          brew test "$FORMULA"
+          qemu-manage --version
